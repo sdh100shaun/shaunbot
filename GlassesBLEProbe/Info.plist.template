@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+    "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Info.plist.template
+  ───────────────────
+  Copy this file to Info.plist (which is git-ignored) and fill in the values
+  specific to your device.  Never commit the filled-in copy.
+
+  Required Xcode entitlement:
+    • Add "Privacy - Bluetooth Always Usage Description" (NSBluetoothAlwaysUsageDescription)
+      to your target's Info.plist in the Xcode GUI, or keep the key below.
+
+  BLE filter keys (all optional):
+    BLEDeviceNameFilter
+      – Substring matched case-insensitively against peripheral names.
+        Leave empty or remove the key to discover ALL peripherals.
+
+    BLETargetServiceUUIDs
+      – Comma-separated CBUUID strings to filter on during scanning.
+        Leave empty or remove the key to scan for all service UUIDs.
+        Example: "180F, FE59"
+
+    BLEScanDurationSeconds
+      – How long (seconds) to scan before auto-stopping.
+        Defaults to 30 if absent.
+-->
+<plist version="1.0">
+<dict>
+
+    <!-- ── App metadata ─────────────────────────────────────────────────── -->
+    <key>CFBundleIdentifier</key>
+    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+
+    <key>CFBundleName</key>
+    <string>$(PRODUCT_NAME)</string>
+
+    <key>CFBundleShortVersionString</key>
+    <string>$(MARKETING_VERSION)</string>
+
+    <key>CFBundleVersion</key>
+    <string>$(CURRENT_PROJECT_VERSION)</string>
+
+    <!-- ── Bluetooth permission string (required on iOS / macOS) ─────────── -->
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>This app uses Bluetooth to discover and probe BLE peripherals.</string>
+
+    <!-- ── BLE probe configuration ───────────────────────────────────────── -->
+
+    <!--
+        Set this to a substring of the target device's advertised name.
+        Example: "MyGlasses"
+        Leave the value empty to discover ALL nearby peripherals.
+    -->
+    <key>BLEDeviceNameFilter</key>
+    <string></string>
+
+    <!--
+        Comma-separated service UUIDs to restrict scanning.
+        Example: "180F, FE59"
+        Leave empty to scan for all services.
+    -->
+    <key>BLETargetServiceUUIDs</key>
+    <string></string>
+
+    <!--
+        Duration in seconds before the scan automatically stops.
+        Default: 30
+    -->
+    <key>BLEScanDurationSeconds</key>
+    <integer>30</integer>
+
+</dict>
+</plist>
