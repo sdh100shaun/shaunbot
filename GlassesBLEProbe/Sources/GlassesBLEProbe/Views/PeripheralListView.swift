@@ -8,33 +8,29 @@ struct PeripheralListView: View {
             PeripheralRow(peripheral: peripheral, ble: ble)
         }
         .navigationTitle("Peripherals")
-        .toolbar { toolbarContent }
-        .overlay {
-            if ble.peripherals.isEmpty {
-                emptyState
-            }
-        }
+        .toolbar { scanButton }
+        .overlay { emptyState }
     }
 
     // MARK: - Toolbar
 
     @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
+    private var scanButton: some ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
-            switch ble.scanState {
-            case .scanning:
-                Button("Stop", systemImage: "stop.circle") {
+            if ble.scanState.isScanning {
+                Button {
                     ble.stopScan()
+                } label: {
+                    Label("Stop", systemImage: "stop.fill")
                 }
                 .tint(.red)
-            default:
-                Button("Scan", systemImage: "antenna.radiowaves.left.and.right") {
+            } else {
+                Button {
                     ble.startScan()
+                } label: {
+                    Label("Scan", systemImage: "arrow.clockwise")
                 }
-                .disabled({
-                    if case .bluetoothUnavailable = ble.scanState { return true }
-                    return false
-                }())
+                .disabled(!ble.scanState.canScan)
             }
         }
     }
@@ -43,20 +39,34 @@ struct PeripheralListView: View {
 
     @ViewBuilder
     private var emptyState: some View {
-        switch ble.scanState {
-        case .bluetoothUnavailable(let reason):
-            ContentUnavailableView(reason,
-                                   systemImage: "bluetooth.slash",
-                                   description: Text("Enable Bluetooth in System Settings."))
-        case .scanning:
-            VStack(spacing: 8) {
-                ProgressView()
-                Text("Scanning…").foregroundStyle(.secondary)
+        if ble.peripherals.isEmpty {
+            switch ble.scanState {
+            case .unavailable(let reason):
+                ContentUnavailableView {
+                    Label("Bluetooth unavailable", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(reason)
+                }
+
+            case .initialising:
+                ProgressView("Starting Bluetooth…")
+
+            case .scanning:
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text("Scanning…").foregroundStyle(.secondary)
+                }
+
+            case .idle:
+                ContentUnavailableView {
+                    Label(
+                        "No peripherals",
+                        systemImage: "antenna.radiowaves.left.and.right.slash"
+                    )
+                } description: {
+                    Text("Tap Scan to search for nearby BLE devices.")
+                }
             }
-        default:
-            ContentUnavailableView("No peripherals found",
-                                   systemImage: "antenna.radiowaves.left.and.right.slash",
-                                   description: Text("Tap Scan to search for BLE devices."))
         }
     }
 }
@@ -68,31 +78,58 @@ struct PeripheralRow: View {
     @ObservedObject var ble: BLEManager
 
     var body: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(peripheral.name).fontWeight(.medium)
-                Text(peripheral.id.uuidString)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 4) {
-                RSSIBadge(rssi: peripheral.rssi)
-                if peripheral.isConnected {
-                    Text("Connected")
+        Button {
+            ble.toggleConnection(for: peripheral)
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(peripheral.name)
+                        .fontWeight(.medium)
+                        .lineLimit(1)
+
+                    Text(peripheral.id.uuidString)
                         .font(.caption2)
-                        .foregroundStyle(.green)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    if let company = peripheral.advertisement.companyIdentifier {
+                        Text(companyLabel(company))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                VStack(alignment: .trailing, spacing: 4) {
+                    RSSIBadge(rssi: peripheral.rssi)
+                    connectionBadge
                 }
             }
+            .contentShape(Rectangle())
         }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if peripheral.isConnected {
-                ble.disconnect(from: peripheral)
-            } else {
-                ble.connect(to: peripheral)
-            }
+        .buttonStyle(.plain)
+    }
+
+    private func companyLabel(_ identifier: UInt16) -> String {
+        let hex = String(format: "0x%04X", identifier)
+        return CompanyRegistry.name(for: identifier) ?? hex
+    }
+
+    @ViewBuilder
+    private var connectionBadge: some View {
+        switch peripheral.connectionState {
+        case .connected:
+            Text("Connected")
+                .font(.caption2)
+                .foregroundStyle(.green)
+        case .connecting:
+            Text("Connecting…")
+                .font(.caption2)
+                .foregroundStyle(.orange)
+        case .disconnected:
+            EmptyView()
         }
     }
 }
@@ -103,24 +140,17 @@ struct RSSIBadge: View {
     let rssi: Int
 
     var body: some View {
-        Label("\(rssi) dBm", systemImage: signalIcon)
-            .font(.caption2)
-            .foregroundStyle(signalColor)
+        Text("\(rssi) dBm")
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(tint)
     }
 
-    private var signalIcon: String {
+    /// RSSI is negative; closer to zero is stronger.
+    private var tint: Color {
         switch rssi {
-        case -50...: return "wifi"
-        case -70 ..< -50: return "wifi"
-        default: return "wifi.slash"
-        }
-    }
-
-    private var signalColor: Color {
-        switch rssi {
-        case -50...: return .green
-        case -70 ..< -50: return .orange
-        default: return .red
+        case -60...:      return .green
+        case -80 ..< -60: return .orange
+        default:          return .red
         }
     }
 }

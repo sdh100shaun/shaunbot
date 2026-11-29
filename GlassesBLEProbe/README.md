@@ -1,72 +1,111 @@
 # GlassesBLEProbe
 
-A minimal macOS / iOS SwiftUI app for scanning, connecting, and probing BLE
-peripherals — built to support the
+A macOS / iOS SwiftUI app for scanning, connecting to, and probing BLE
+peripherals — the tooling for step 4 of the
 [BLE protocol reverse-engineering plan](../ble-protocol-reverse-engineer.md).
+
+## What it does
+
+- Scans for peripherals, filtered by name and/or service UUID
+- Decodes the **advertisement packet**, including manufacturer data — often
+  where a proprietary protocol exposes state with no connection at all
+- Walks the full GATT tree (services → characteristics → properties)
+- Subscribes to notify/indicate characteristics and records every payload as
+  hex + ASCII with timestamps and byte counts
+- Sends arbitrary hex payloads to writable characteristics
+- Exports the whole session as a tab-separated log for byte-sequence diffing
 
 ## Project layout
 
 ```
 GlassesBLEProbe/
-├── Info.plist.template          # Copy → Info.plist, fill in, do NOT commit
+├── project.yml                      # XcodeGen manifest (source of truth)
+├── GlassesBLEProbe.entitlements     # macOS sandbox + Bluetooth
+├── Info.plist.template              # Copy → Info.plist, fill in, do NOT commit
 ├── .gitignore
 └── Sources/GlassesBLEProbe/
-    ├── GlassesBLEProbeApp.swift # @main entry point
-    ├── BLEConfiguration.swift   # Reads filter/UUID config from Info.plist
-    ├── BLEManager.swift         # CoreBluetooth central manager (@MainActor)
+    ├── GlassesBLEProbeApp.swift     # @main entry point
+    ├── BLEConfiguration.swift       # Reads all config from Info.plist
+    ├── BLEManager.swift             # CoreBluetooth central manager
     ├── Models/
-    │   └── BLEModels.swift      # DiscoveredPeripheral/Service/Characteristic
+    │   └── BLEModels.swift          # Peripheral/Service/Characteristic wrappers
     ├── Utilities/
-    │   └── GATTRegistry.swift   # Well-known GATT UUID name look-up
+    │   ├── GATTRegistry.swift       # Well-known GATT UUID names
+    │   ├── HexFormatter.swift       # Hex/ASCII formatting + payload parsing
+    │   └── AdvertisementSnapshot.swift  # Sendable advertisement decoding
     └── Views/
-        ├── ContentView.swift          # NavigationSplitView root
-        ├── PeripheralListView.swift   # Scan list + connect on tap
-        ├── PeripheralDetailView.swift # Services tree + write sheet
-        └── LogView.swift              # Structured BLE event log
+        ├── ContentView.swift
+        ├── PeripheralListView.swift
+        ├── PeripheralDetailView.swift
+        ├── WriteCharacteristicSheet.swift
+        └── LogView.swift
 ```
 
-## Setup
+## Build
 
-1. **Copy the plist template**
+```bash
+brew install xcodegen          # once
 
-   ```bash
-   cp GlassesBLEProbe/Info.plist.template GlassesBLEProbe/Info.plist
-   ```
+cd GlassesBLEProbe
+cp Info.plist.template Info.plist
+xcodegen generate
+open GlassesBLEProbe.xcodeproj
+```
 
-   Edit `Info.plist` and fill in:
+Pick the **GlassesBLEProbe (macOS)** or **(iOS)** scheme and run. Requires
+macOS 14+ / iOS 17+ and Xcode 15+.
 
-   | Key | Description |
-   |-----|-------------|
-   | `BLEDeviceNameFilter` | Case-insensitive substring to filter by device name. Leave blank to see all peripherals. |
-   | `BLETargetServiceUUIDs` | Comma-separated service UUIDs to pass to `scanForPeripherals`. Leave blank to scan all. |
-   | `BLEScanDurationSeconds` | Seconds before auto-stop (default 30). |
+> Set your signing team in Xcode under *Signing & Capabilities*. It is not
+> stored in `project.yml`, so no account identifiers land in the repo.
 
-   `Info.plist` is git-ignored — device-specific identifiers stay off the repo.
+## Configure
 
-2. **Open in Xcode**
+Edit your local `Info.plist` (git-ignored):
 
-   Create a new *App* project in Xcode and copy the source files from
-   `Sources/GlassesBLEProbe/` into it, or set the project's source root to
-   that directory. Point the target's *Info.plist* setting at the filled-in
-   `Info.plist`.
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `BLEDeviceNameFilter` | *(empty)* | Case-insensitive substring matched against peripheral names. Empty → discover everything. |
+| `BLETargetServiceUUIDs` | *(empty)* | Comma-separated service UUIDs to restrict the scan (16-, 32- or 128-bit). Empty → scan all. Malformed entries are logged, not silently dropped. |
+| `BLEScanDurationSeconds` | `30` | Seconds before the scan auto-stops. |
+| `BLEAllowDuplicateDiscoveries` | `true` | Report every advertisement rather than just the first, keeping RSSI and manufacturer data live. Costs extra radio wake-ups. |
+| `BLEAutoSubscribeToNotifications` | `true` | Subscribe to notify/indicate and read readable characteristics as soon as they're discovered. |
 
-3. **Entitlements (macOS)**
+Start with **no filters** to see what's out there, then narrow once you know
+your device's name.
 
-   Add `com.apple.security.bluetooth` to your `.entitlements` file, or enable
-   *Bluetooth* in the target's *Signing & Capabilities* tab.
+## Workflow for mapping a protocol
 
-4. **Build & run** on your Mac (macOS 13+) or iPhone (iOS 16+).
+1. **Scan with no filter.** Note your device's name and identifier.
+2. **Read the Advertisement tab** before connecting. Manufacturer data here
+   frequently encodes battery, state or pairing flags.
+3. **Connect** and let auto-subscribe populate the Services tab.
+4. **Interact with the device** — tap the frame, press buttons, trigger the
+   wake word — and watch which characteristic fires.
+5. **Filter the log to Traffic** and hit **Save**. Repeat the same gesture
+   several times, then diff the saved `.tsv` files to isolate which bytes vary.
+6. **Write candidate payloads** back to writable characteristics and observe
+   the response.
 
-## Usage
+Record what you find in a `PROTOCOL.md`, following the table format in
+[the plan](../ble-protocol-reverse-engineer.md#5-map-the-protocol).
 
-- Tap **Scan** to discover nearby BLE peripherals.
-- Tap a row to **connect**.
-- The **Services** tab shows the GATT tree with live hex/ASCII value display.
-- Tap **Write** on a writable characteristic to send an arbitrary hex payload.
-- The **Log** tab shows all BLE events with timestamps.
+## Implementation note: delegate threading
+
+`BLEManager` is `@MainActor` and creates its `CBCentralManager` with
+`queue: .main`, so every delegate callback already arrives on the main thread.
+The delegate methods are `nonisolated` (the protocol requirements are) and
+re-enter the actor with **`MainActor.assumeIsolated`**, a synchronous
+assertion — not `Task { @MainActor in … }`.
+
+That matters for correctness. CoreBluetooth reuses its objects, so an async hop
+would let `characteristic.value` be overwritten by the *next* notification
+before the deferred block read it, and could reorder two callbacks. Every
+callback therefore copies the bytes it needs synchronously, before doing
+anything else.
 
 ## No sensitive data in this repo
 
-Device names, service UUIDs, and characteristic payloads specific to your
-glasses are configured at runtime via `Info.plist` (git-ignored) and entered
-interactively in the Write sheet. Nothing device-specific is hardcoded.
+Device names, service UUIDs and command payloads are supplied at runtime via
+the git-ignored `Info.plist` or typed into the Write sheet. Captured logs
+(`*.tsv`, `ble-capture-*`) are git-ignored too, since they contain device
+identifiers. Nothing device-specific is hardcoded.

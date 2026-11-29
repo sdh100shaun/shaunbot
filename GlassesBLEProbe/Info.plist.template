@@ -4,36 +4,49 @@
 <!--
   Info.plist.template
   ───────────────────
-  Copy this file to Info.plist (which is git-ignored) and fill in the values
-  specific to your device.  Never commit the filled-in copy.
+  Copy to Info.plist (git-ignored) and fill in the values for your device:
 
-  Required Xcode entitlement:
-    • Add "Privacy - Bluetooth Always Usage Description" (NSBluetoothAlwaysUsageDescription)
-      to your target's Info.plist in the Xcode GUI, or keep the key below.
+      cp Info.plist.template Info.plist
 
-  BLE filter keys (all optional):
-    BLEDeviceNameFilter
-      – Substring matched case-insensitively against peripheral names.
-        Leave empty or remove the key to discover ALL peripherals.
+  Nothing device-specific belongs in source control. Every key below is read at
+  launch by BLEConfiguration.swift, so the app itself stays generic.
 
-    BLETargetServiceUUIDs
-      – Comma-separated CBUUID strings to filter on during scanning.
-        Leave empty or remove the key to scan for all service UUIDs.
-        Example: "180F, FE59"
-
-    BLEScanDurationSeconds
-      – How long (seconds) to scan before auto-stopping.
-        Defaults to 30 if absent.
+  ┌───────────────────────────────────┬────────────────────────────────────────┐
+  │ Key                               │ Meaning                                │
+  ├───────────────────────────────────┼────────────────────────────────────────┤
+  │ BLEDeviceNameFilter               │ Case-insensitive substring matched     │
+  │                                   │ against peripheral names. Empty or    │
+  │                                   │ absent → discover every peripheral.   │
+  │ BLETargetServiceUUIDs             │ Comma-separated service UUIDs to       │
+  │                                   │ restrict the scan. 16-, 32- or 128-bit │
+  │                                   │ forms. Empty → scan for all services.  │
+  │                                   │ Malformed entries are logged, not      │
+  │                                   │ silently dropped.                      │
+  │ BLEScanDurationSeconds            │ Seconds before the scan auto-stops.    │
+  │                                   │ Default 30.                            │
+  │ BLEAllowDuplicateDiscoveries      │ Report every advertisement, not just   │
+  │                                   │ the first. Keeps RSSI and manufacturer │
+  │                                   │ data live. Default true.               │
+  │ BLEAutoSubscribeToNotifications   │ Subscribe to notify/indicate and read  │
+  │                                   │ readable characteristics on discovery. │
+  │                                   │ Default true.                          │
+  └───────────────────────────────────┴────────────────────────────────────────┘
 -->
 <plist version="1.0">
 <dict>
 
-    <!-- ── App metadata ─────────────────────────────────────────────────── -->
+    <!-- ── App metadata (filled in by the build settings) ─────────────────── -->
     <key>CFBundleIdentifier</key>
     <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 
     <key>CFBundleName</key>
     <string>$(PRODUCT_NAME)</string>
+
+    <key>CFBundleExecutable</key>
+    <string>$(EXECUTABLE_NAME)</string>
+
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
 
     <key>CFBundleShortVersionString</key>
     <string>$(MARKETING_VERSION)</string>
@@ -41,34 +54,30 @@
     <key>CFBundleVersion</key>
     <string>$(CURRENT_PROJECT_VERSION)</string>
 
-    <!-- ── Bluetooth permission string (required on iOS / macOS) ─────────── -->
+    <!-- ── Bluetooth permission prompt (required on iOS and macOS) ────────── -->
     <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>This app uses Bluetooth to discover and probe BLE peripherals.</string>
+    <string>This app scans for and inspects Bluetooth LE peripherals.</string>
 
-    <!-- ── BLE probe configuration ───────────────────────────────────────── -->
+    <!-- ── BLE probe configuration ────────────────────────────────────────── -->
 
-    <!--
-        Set this to a substring of the target device's advertised name.
-        Example: "MyGlasses"
-        Leave the value empty to discover ALL nearby peripherals.
-    -->
+    <!-- Substring of your device's advertised name, e.g. "MyGlasses".
+         Leave empty to discover ALL nearby peripherals. -->
     <key>BLEDeviceNameFilter</key>
     <string></string>
 
-    <!--
-        Comma-separated service UUIDs to restrict scanning.
-        Example: "180F, FE59"
-        Leave empty to scan for all services.
-    -->
+    <!-- Comma-separated service UUIDs, e.g. "180F, FE59".
+         Leave empty to scan for all services. -->
     <key>BLETargetServiceUUIDs</key>
     <string></string>
 
-    <!--
-        Duration in seconds before the scan automatically stops.
-        Default: 30
-    -->
     <key>BLEScanDurationSeconds</key>
     <integer>30</integer>
+
+    <key>BLEAllowDuplicateDiscoveries</key>
+    <true/>
+
+    <key>BLEAutoSubscribeToNotifications</key>
+    <true/>
 
 </dict>
 </plist>

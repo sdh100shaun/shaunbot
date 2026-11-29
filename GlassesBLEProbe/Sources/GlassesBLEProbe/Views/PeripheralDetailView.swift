@@ -4,70 +4,91 @@ struct PeripheralDetailView: View {
     @ObservedObject var peripheral: DiscoveredPeripheral
     @ObservedObject var ble: BLEManager
 
-    @State private var selectedTab: DetailTab = .services
-    @State private var showWriteSheet = false
+    @State private var tab: Tab = .services
     @State private var writeTarget: DiscoveredCharacteristic?
 
-    enum DetailTab: String, CaseIterable {
+    enum Tab: String, CaseIterable, Identifiable {
         case services = "Services"
+        case advert   = "Advertisement"
         case log      = "Log"
+
+        var id: String { rawValue }
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            headerBar
+            header
             Divider()
-            Picker("Tab", selection: $selectedTab) {
-                ForEach(DetailTab.allCases, id: \.self) { tab in
-                    Text(tab.rawValue).tag(tab)
-                }
+
+            Picker("View", selection: $tab) {
+                ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
+            .labelsHidden()
             .padding(.horizontal)
             .padding(.vertical, 8)
 
-            switch selectedTab {
+            Divider()
+
+            switch tab {
             case .services:
-                ServicesView(peripheral: peripheral) { characteristic in
-                    writeTarget = characteristic
-                    showWriteSheet = true
-                }
+                ServicesView(peripheral: peripheral, ble: ble) { writeTarget = $0 }
+            case .advert:
+                AdvertisementView(peripheral: peripheral)
             case .log:
-                LogView(log: ble.log) { ble.clearLog() }
+                LogView(ble: ble)
             }
         }
         .navigationTitle(peripheral.name)
-        .sheet(item: $writeTarget) { char in
-            WriteCharacteristicSheet(characteristic: char, ble: ble)
+        .sheet(item: $writeTarget) { characteristic in
+            WriteCharacteristicSheet(characteristic: characteristic, ble: ble)
         }
     }
 
     // MARK: - Header
 
-    private var headerBar: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(peripheral.id.uuidString)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text(peripheral.isConnected ? "Connected" : "Disconnected")
-                    .font(.caption)
-                    .foregroundStyle(peripheral.isConnected ? .green : .red)
-            }
-            Spacer()
-            Button {
-                if peripheral.isConnected {
-                    ble.disconnect(from: peripheral)
-                } else {
-                    ble.connect(to: peripheral)
+                    .textSelection(.enabled)
+
+                HStack(spacing: 6) {
+                    Text(stateLabel).foregroundStyle(stateColor)
+                    Text("·").foregroundStyle(.secondary)
+                    Text("\(peripheral.rssi) dBm").foregroundStyle(.secondary)
                 }
-            } label: {
-                Text(peripheral.isConnected ? "Disconnect" : "Connect")
+                .font(.caption)
+            }
+
+            Spacer()
+
+            Button(peripheral.connectionState == .disconnected ? "Connect" : "Disconnect") {
+                ble.toggleConnection(for: peripheral)
             }
             .buttonStyle(.bordered)
+            .disabled(peripheral.connectionState == .connecting)
         }
         .padding(.horizontal)
-        .padding(.vertical, 8)
+        .padding(.vertical, 10)
+    }
+
+    private var stateLabel: String {
+        switch peripheral.connectionState {
+        case .connected:    return "Connected"
+        case .connecting:   return "Connecting…"
+        case .disconnected: return "Disconnected"
+        }
+    }
+
+    private var stateColor: Color {
+        switch peripheral.connectionState {
+        case .connected:    return .green
+        case .connecting:   return .orange
+        case .disconnected: return .red
+        }
     }
 }
 
@@ -75,19 +96,22 @@ struct PeripheralDetailView: View {
 
 struct ServicesView: View {
     @ObservedObject var peripheral: DiscoveredPeripheral
-    let onWriteTap: (DiscoveredCharacteristic) -> Void
+    @ObservedObject var ble: BLEManager
+    let onWrite: (DiscoveredCharacteristic) -> Void
 
     var body: some View {
         if peripheral.services.isEmpty {
-            ContentUnavailableView(
-                "No services discovered",
-                systemImage: "square.stack.3d.up.slash",
-                description: Text("Connect to the peripheral first.")
-            )
+            ContentUnavailableView {
+                Label("No services", systemImage: "list.bullet.indent")
+            } description: {
+                Text(peripheral.connectionState.isConnected
+                     ? "Discovering services…"
+                     : "Connect to the peripheral to discover its GATT services.")
+            }
         } else {
             List {
                 ForEach(peripheral.services) { service in
-                    ServiceSection(service: service, onWriteTap: onWriteTap)
+                    ServiceSection(service: service, ble: ble, onWrite: onWrite)
                 }
             }
         }
@@ -98,20 +122,37 @@ struct ServicesView: View {
 
 struct ServiceSection: View {
     @ObservedObject var service: DiscoveredService
-    let onWriteTap: (DiscoveredCharacteristic) -> Void
+    @ObservedObject var ble: BLEManager
+    let onWrite: (DiscoveredCharacteristic) -> Void
 
     var body: some View {
-        Section(header: serviceHeader) {
-            ForEach(service.characteristics) { characteristic in
-                CharacteristicRow(characteristic: characteristic, onWriteTap: onWriteTap)
+        Section {
+            if service.characteristics.isEmpty {
+                Text("No characteristics")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(service.characteristics) { characteristic in
+                    CharacteristicRow(
+                        characteristic: characteristic,
+                        ble: ble,
+                        onWrite: onWrite
+                    )
+                }
             }
-        }
-    }
-
-    private var serviceHeader: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(service.displayName).fontWeight(.semibold)
-            Text(service.id.uuidString).font(.caption2).foregroundStyle(.secondary)
+        } header: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(service.displayName).fontWeight(.semibold)
+                    if !GATTRegistry.isStandard(service.uuid) {
+                        CustomUUIDBadge()
+                    }
+                }
+                Text(service.uuid.uuidString)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
         }
     }
 }
@@ -120,35 +161,78 @@ struct ServiceSection: View {
 
 struct CharacteristicRow: View {
     @ObservedObject var characteristic: DiscoveredCharacteristic
-    let onWriteTap: (DiscoveredCharacteristic) -> Void
+    @ObservedObject var ble: BLEManager
+    let onWrite: (DiscoveredCharacteristic) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
+            HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(characteristic.displayName).fontWeight(.medium)
-                    Text(characteristic.id.uuidString)
+                    HStack(spacing: 6) {
+                        Text(characteristic.displayName).fontWeight(.medium)
+                        if !GATTRegistry.isStandard(characteristic.uuid) {
+                            CustomUUIDBadge()
+                        }
+                    }
+                    Text(characteristic.uuid.uuidString)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
                 }
-                Spacer()
-                if characteristic.characteristic.properties.contains(.write)
-                    || characteristic.characteristic.properties.contains(.writeWithoutResponse) {
-                    Button("Write") { onWriteTap(characteristic) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                }
+                Spacer(minLength: 8)
+                actions
             }
 
             Text(characteristic.propertiesDescription)
-                .font(.caption)
+                .font(.caption2)
                 .foregroundStyle(.secondary)
 
-            if let snapshot = characteristic.valueHistory.last {
-                ValueDisplay(snapshot: snapshot)
+            if let latest = characteristic.lastValue {
+                ValueDisplay(
+                    snapshot: latest,
+                    historyCount: characteristic.valueHistory.count
+                )
             }
         }
         .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        HStack(spacing: 6) {
+            if characteristic.isReadable {
+                Button("Read") { ble.read(characteristic) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            if characteristic.isSubscribable {
+                Button(characteristic.isNotifying ? "Unsubscribe" : "Subscribe") {
+                    ble.setNotify(!characteristic.isNotifying, for: characteristic)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            if characteristic.isWritable {
+                Button("Write") { onWrite(characteristic) }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+            }
+        }
+    }
+}
+
+// MARK: - CustomUUIDBadge
+
+/// Marks a vendor-defined UUID. These are the interesting ones when mapping an
+/// undocumented protocol — the standard ones already have published meanings.
+struct CustomUUIDBadge: View {
+    var body: some View {
+        Text("CUSTOM")
+            .font(.system(size: 9, weight: .semibold))
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .background(.tint.opacity(0.15), in: Capsule())
+            .foregroundStyle(.tint)
     }
 }
 
@@ -156,102 +240,72 @@ struct CharacteristicRow: View {
 
 struct ValueDisplay: View {
     let snapshot: BLEValueSnapshot
-
-    @State private var showHistory = false
+    let historyCount: Int
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Text("HEX")
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Image(systemName: snapshot.direction.symbolName)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, alignment: .leading)
+                    .foregroundStyle(snapshot.direction == .inbound ? .green : .blue)
                 Text(snapshot.hexString)
                     .font(.system(.caption, design: .monospaced))
-                    .lineLimit(2)
+                    .textSelection(.enabled)
             }
-            HStack(spacing: 8) {
-                Text("ASCII")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, alignment: .leading)
-                Text(snapshot.asciiString)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+
+            Text(snapshot.asciiString)
+                .font(.system(.caption2, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            HStack(spacing: 6) {
+                Text("\(snapshot.byteCount) B")
+                Text("·")
+                Text(snapshot.timestamp, format: .dateTime.hour().minute().second())
+                if historyCount > 1 {
+                    Text("·")
+                    Text("\(historyCount) samples")
+                }
             }
-            Text(snapshot.timestamp, style: .time)
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
+            .font(.caption2)
+            .foregroundStyle(.secondary)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
     }
 }
 
-// MARK: - WriteCharacteristicSheet
+// MARK: - AdvertisementView
 
-struct WriteCharacteristicSheet: View {
-    let characteristic: DiscoveredCharacteristic
-    @ObservedObject var ble: BLEManager
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var hexInput: String = ""
-    @State private var withResponse: Bool = true
-    @State private var parseError: String?
+/// The advertisement packet, which is often where a proprietary protocol
+/// exposes state without any connection at all.
+struct AdvertisementView: View {
+    @ObservedObject var peripheral: DiscoveredPeripheral
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Characteristic") {
-                    LabeledContent("Name", value: characteristic.displayName)
-                    LabeledContent("UUID", value: characteristic.id.uuidString)
-                }
+        let rows = peripheral.advertisement.displayRows
 
-                Section {
-                    TextField("e.g. AA 01 02 FF", text: $hexInput)
-                        .font(.system(.body, design: .monospaced))
-                        .autocorrectionDisabled()
-                    #if os(iOS)
-                        .textInputAutocapitalization(.characters)
-                    #endif
-                    Toggle("Request response", isOn: $withResponse)
-                } header: {
-                    Text("Payload (hex bytes, space-separated)")
-                } footer: {
-                    if let error = parseError {
-                        Text(error).foregroundStyle(.red)
+        if rows.isEmpty {
+            ContentUnavailableView {
+                Label("No advertisement data", systemImage: "dot.radiowaves.left.and.right")
+            } description: {
+                Text("This peripheral advertises no additional payload.")
+            }
+        } else {
+            List {
+                ForEach(rows, id: \.label) { row in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(row.label)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(row.value)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
                     }
-                }
-            }
-            .navigationTitle("Write Characteristic")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Send") { sendPayload() }
-                        .disabled(hexInput.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .padding(.vertical, 2)
                 }
             }
         }
-    }
-
-    private func sendPayload() {
-        let tokens = hexInput.split(separator: " ").map { String($0) }
-        var bytes: [UInt8] = []
-        for token in tokens {
-            guard let byte = UInt8(token, radix: 16) else {
-                parseError = "Invalid hex token: '\(token)'"
-                return
-            }
-            bytes.append(byte)
-        }
-        parseError = nil
-        ble.write(bytes: bytes, to: characteristic, withResponse: withResponse)
-        dismiss()
     }
 }
