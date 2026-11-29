@@ -53,10 +53,22 @@ open GlassesBLEProbe.xcodeproj
 ```
 
 Pick the **GlassesBLEProbe (macOS)** or **(iOS)** scheme and run. Requires
-macOS 14+ / iOS 17+ and Xcode 15+.
+macOS 14+ / iOS 17+ and **Xcode 16+**.
+
+> Xcode 16 specifically: on the Xcode 15 SDK, SwiftUI's `View` is not yet
+> `@MainActor @preconcurrency`, so the `@StateObject` initialiser and every
+> `body` that touches a `@MainActor` model are reported as concurrency
+> violations. `project.yml` sets `SWIFT_STRICT_CONCURRENCY: targeted` for the
+> same reason — raise it to `complete` when you move to the Swift 6 language
+> mode.
 
 > Set your signing team in Xcode under *Signing & Capabilities*. It is not
 > stored in `project.yml`, so no account identifiers land in the repo.
+
+The macOS target needs `com.apple.security.device.bluetooth`, which
+`GlassesBLEProbe.entitlements` already sets. Note the `.device.` component —
+`com.apple.security.bluetooth` is not a real entitlement and is silently
+ignored, leaving `CBCentralManager` stuck at `.unauthorized`.
 
 ## Configure
 
@@ -81,10 +93,19 @@ your device's name.
 3. **Connect** and let auto-subscribe populate the Services tab.
 4. **Interact with the device** — tap the frame, press buttons, trigger the
    wake word — and watch which characteristic fires.
-5. **Filter the log to Traffic** and hit **Save**. Repeat the same gesture
-   several times, then diff the saved `.tsv` files to isolate which bytes vary.
+5. **Filter the log to Traffic** and hit **Save** — export honours the active
+   filter. Repeat the same gesture several times, then diff the saved `.tsv`
+   files to isolate which bytes vary.
 6. **Write candidate payloads** back to writable characteristics and observe
    the response.
+
+Captured `valueHistory` survives disconnect and reconnect: wrappers are rebound
+to the new CoreBluetooth objects by UUID and ordinal position rather than
+rebuilt, so a reconnect mid-session doesn't throw away your capture.
+
+Saved files land in the app's own container — the Save confirmation prints the
+full path, because under the App Sandbox `.documentDirectory` is
+`~/Library/Containers/<bundle-id>/Data/Documents`, not `~/Documents`.
 
 Record what you find in a `PROTOCOL.md`, following the table format in
 [the plan](../ble-protocol-reverse-engineer.md#5-map-the-protocol).

@@ -8,11 +8,6 @@ enum HexFormatter {
         data.map { String(format: "%02X", $0) }.joined(separator: " ")
     }
 
-    /// "AA01FF"
-    static func compact(_ data: Data) -> String {
-        data.map { String(format: "%02X", $0) }.joined()
-    }
-
     /// Printable ASCII with "." substituted for control/non-ASCII bytes.
     static func ascii(_ data: Data) -> String {
         String(data.map { byte in

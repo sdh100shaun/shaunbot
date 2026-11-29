@@ -43,6 +43,11 @@ struct PeripheralDetailView: View {
         .sheet(item: $writeTarget) { characteristic in
             WriteCharacteristicSheet(characteristic: characteristic, ble: ble)
         }
+        // Dismiss the write sheet if the peripheral goes away underneath it;
+        // its characteristic can no longer be written to.
+        .onChange(of: peripheral.connectionState) { _, newState in
+            if newState == .disconnected { writeTarget = nil }
+        }
     }
 
     // MARK: - Header
@@ -197,7 +202,6 @@ struct CharacteristicRow: View {
         .padding(.vertical, 4)
     }
 
-    @ViewBuilder
     private var actions: some View {
         HStack(spacing: 6) {
             if characteristic.isReadable {

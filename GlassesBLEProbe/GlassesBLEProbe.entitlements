@@ -4,23 +4,23 @@
 <!--
   macOS sandbox entitlements.
 
-  `com.apple.security.bluetooth` is what lets a sandboxed macOS app talk to
-  CoreBluetooth. Without it, CBCentralManager reports `.unauthorized`.
+  `com.apple.security.device.bluetooth` is what lets a sandboxed macOS app
+  talk to CoreBluetooth. Without it, CBCentralManager reports `.unauthorized`
+  and no scan ever starts.
+
+  Note the `.device.` component — `com.apple.security.bluetooth` is not a real
+  entitlement and is silently ignored.
+  https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.device.bluetooth
 
   This file contains no account, team or device identifiers, so it is safe to
-  commit. Your signing team is set in Xcode, not here.
+  commit. Signing team is configured in Xcode, not here.
 -->
 <plist version="1.0">
 <dict>
     <key>com.apple.security.app-sandbox</key>
     <true/>
 
-    <key>com.apple.security.bluetooth</key>
-    <true/>
-
-    <!-- Needed only for the log "Save" button, which writes into the app's
-         own Documents container. -->
-    <key>com.apple.security.files.user-selected.read-write</key>
+    <key>com.apple.security.device.bluetooth</key>
     <true/>
 </dict>
 </plist>

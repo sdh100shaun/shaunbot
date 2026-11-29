@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import CoreBluetooth
 
 // MARK: - DiscoveredPeripheral
@@ -29,12 +30,19 @@ final class DiscoveredPeripheral: Identifiable, ObservableObject {
     init(peripheral: CBPeripheral, rssi: Int, advertisement: AdvertisementSnapshot) {
         self.id = peripheral.identifier
         self.peripheral = peripheral
-        // Prefer the GAP name, fall back to the advertised local name.
         self.name = peripheral.name
             ?? advertisement.localName
-            ?? "Unnamed (\(peripheral.identifier.uuidString.prefix(8)))"
+            ?? DiscoveredPeripheral.placeholderName(for: peripheral.identifier)
         self.rssi = rssi
         self.advertisement = advertisement
+    }
+
+    static func placeholderName(for identifier: UUID) -> String {
+        "Unnamed (\(identifier.uuidString.prefix(8)))"
+    }
+
+    var hasPlaceholderName: Bool {
+        name == DiscoveredPeripheral.placeholderName(for: id)
     }
 
     /// Every characteristic across every service, flattened.
@@ -46,7 +54,7 @@ final class DiscoveredPeripheral: Identifiable, ObservableObject {
     ///
     /// Matching on identity rather than UUID matters: a peripheral may legally
     /// expose several characteristics sharing one UUID, and UUID equality would
-    /// route every update to whichever happened to be discovered first.
+    /// route every update to whichever was discovered first.
     func characteristic(for cbCharacteristic: CBCharacteristic) -> DiscoveredCharacteristic? {
         allCharacteristics.first { $0.characteristic === cbCharacteristic }
     }
@@ -66,8 +74,16 @@ final class DiscoveredService: Identifiable, ObservableObject {
     /// SwiftUI's `ForEach` misbehave.
     let id = UUID()
 
-    let service: CBService
     let uuid: CBUUID
+
+    /// The live CoreBluetooth object. Replaced on rediscovery — CoreBluetooth
+    /// hands out fresh instances and invalidates the old ones — which is why
+    /// this is not a `let`.
+    private(set) var service: CBService
+
+    /// Snapshotted at adoption. Reading it off an invalidated `CBService`
+    /// during a SwiftUI render is undefined behaviour.
+    private(set) var isPrimary: Bool
 
     @Published var characteristics: [DiscoveredCharacteristic] = []
 
@@ -75,11 +91,17 @@ final class DiscoveredService: Identifiable, ObservableObject {
         GATTRegistry.serviceName(for: uuid) ?? "Unknown Service"
     }
 
-    var isPrimary: Bool { service.isPrimary }
-
     init(service: CBService) {
-        self.service = service
         self.uuid = service.uuid
+        self.service = service
+        self.isPrimary = service.isPrimary
+    }
+
+    /// Rebinds this wrapper to a freshly discovered CoreBluetooth object,
+    /// preserving the characteristic wrappers and their capture history.
+    func adopt(_ cbService: CBService) {
+        service = cbService
+        isPrimary = cbService.isPrimary
     }
 }
 
@@ -90,11 +112,22 @@ final class DiscoveredCharacteristic: Identifiable, ObservableObject {
     /// Process-unique identity — see the note on `DiscoveredService.id`.
     let id = UUID()
 
-    let characteristic: CBCharacteristic
     let uuid: CBUUID
 
+    /// The peripheral that owns this characteristic, so operations don't need
+    /// to search every known peripheral to find it.
+    let peripheralID: UUID
+
+    /// The live CoreBluetooth object — replaced on rediscovery.
+    private(set) var characteristic: CBCharacteristic
+
+    /// Snapshotted at adoption rather than read live. A view may still hold
+    /// this wrapper after a disconnect (a presented write sheet, say), and
+    /// dereferencing an invalidated `CBCharacteristic` is undefined.
+    private(set) var properties: CBCharacteristicProperties
+
     @Published var valueHistory: [BLEValueSnapshot] = []
-    @Published var isNotifying: Bool = false
+    @Published var isNotifying: Bool
 
     /// Caps retained history so a chatty notify characteristic can't grow
     /// without bound during a long capture session.
@@ -105,8 +138,6 @@ final class DiscoveredCharacteristic: Identifiable, ObservableObject {
     }
 
     var lastValue: BLEValueSnapshot? { valueHistory.last }
-
-    var properties: CBCharacteristicProperties { characteristic.properties }
 
     var propertiesDescription: String {
         let list = properties.descriptions
@@ -123,10 +154,22 @@ final class DiscoveredCharacteristic: Identifiable, ObservableObject {
         properties.contains(.notify) || properties.contains(.indicate)
     }
 
-    init(characteristic: CBCharacteristic) {
-        self.characteristic = characteristic
+    /// Whether a write to this characteristic can be acknowledged.
+    var supportsWriteWithResponse: Bool { properties.contains(.write) }
+
+    init(characteristic: CBCharacteristic, peripheralID: UUID) {
         self.uuid = characteristic.uuid
+        self.peripheralID = peripheralID
+        self.characteristic = characteristic
+        self.properties = characteristic.properties
         self.isNotifying = characteristic.isNotifying
+    }
+
+    /// Rebinds to a freshly discovered object, keeping `valueHistory` intact.
+    func adopt(_ cbCharacteristic: CBCharacteristic) {
+        characteristic = cbCharacteristic
+        properties = cbCharacteristic.properties
+        isNotifying = cbCharacteristic.isNotifying
     }
 
     func record(_ data: Data, direction: BLEValueSnapshot.Direction) {
@@ -189,8 +232,7 @@ struct BLELogEntry: Identifiable, Sendable {
 
     /// A tab-separated line suitable for export and byte-sequence diffing.
     var exportLine: String {
-        let stamp = BLELogEntry.exportFormatter.string(from: timestamp)
-        return "\(stamp)\t\(levelTag)\t\(message)"
+        "\(timestamp.formatted(.iso8601))\t\(levelTag)\t\(message)"
     }
 
     private var levelTag: String {
@@ -202,15 +244,6 @@ struct BLELogEntry: Identifiable, Sendable {
         case .outbound: return "TX"
         }
     }
-
-    private static let exportFormatter: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [
-            .withInternetDateTime,
-            .withFractionalSeconds,
-        ]
-        return formatter
-    }()
 }
 
 // MARK: - CBCharacteristicProperties
@@ -218,15 +251,15 @@ struct BLELogEntry: Identifiable, Sendable {
 extension CBCharacteristicProperties {
     var descriptions: [String] {
         var result: [String] = []
-        if contains(.broadcast)                 { result.append("Broadcast") }
-        if contains(.read)                      { result.append("Read") }
-        if contains(.writeWithoutResponse)      { result.append("WriteNoRsp") }
-        if contains(.write)                     { result.append("Write") }
-        if contains(.notify)                    { result.append("Notify") }
-        if contains(.indicate)                  { result.append("Indicate") }
-        if contains(.authenticatedSignedWrites) { result.append("SignedWrite") }
-        if contains(.extendedProperties)        { result.append("ExtProps") }
-        if contains(.notifyEncryptionRequired)  { result.append("NotifyEnc") }
+        if contains(.broadcast)                  { result.append("Broadcast") }
+        if contains(.read)                       { result.append("Read") }
+        if contains(.writeWithoutResponse)       { result.append("WriteNoRsp") }
+        if contains(.write)                      { result.append("Write") }
+        if contains(.notify)                     { result.append("Notify") }
+        if contains(.indicate)                   { result.append("Indicate") }
+        if contains(.authenticatedSignedWrites)  { result.append("SignedWrite") }
+        if contains(.extendedProperties)         { result.append("ExtProps") }
+        if contains(.notifyEncryptionRequired)   { result.append("NotifyEnc") }
         if contains(.indicateEncryptionRequired) { result.append("IndicateEnc") }
         return result
     }

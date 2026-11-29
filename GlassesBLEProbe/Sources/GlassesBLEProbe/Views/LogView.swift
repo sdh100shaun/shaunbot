@@ -46,6 +46,8 @@ struct LogView: View {
                 ContentUnavailableView {
                     Label("Nothing logged", systemImage: "doc.plaintext")
                 } description: {
+                    // Both arms are reachable: the log starts with the config
+                    // preamble, but `Clear` genuinely empties it.
                     Text(ble.log.isEmpty
                          ? "Scan and connect to record BLE events."
                          : "No entries match this filter.")
@@ -105,21 +107,31 @@ struct LogView: View {
 
     // MARK: - Export
 
+    /// Exports exactly what the filter is showing, oldest first — the
+    /// workflow is "filter to Traffic, then save and diff", so exporting the
+    /// unfiltered log would defeat the filter.
+    private var exportEntries: [BLELogEntry] {
+        ble.log.filter(filter.matches)
+    }
+
     private func copyLog() {
-        let text = ble.exportedLog()
+        let selected = exportEntries
+        let text = ble.exportedLog(selected)
         #if os(macOS)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         #else
         UIPasteboard.general.string = text
         #endif
-        show("Copied \(ble.log.count) line(s) to the clipboard.")
+        show("Copied \(selected.count) line(s) to the clipboard.")
     }
 
     private func saveLog() {
         do {
-            let url = try ble.writeLogToDocuments()
-            show("Saved to Documents/\(url.lastPathComponent)")
+            let url = try ble.writeLogToDocuments(exportEntries)
+            // The full path, not "Documents/…": under the App Sandbox this is
+            // ~/Library/Containers/<bundle-id>/Data/Documents, not ~/Documents.
+            show("Saved \(exportEntries.count) line(s) to \(url.path)")
         } catch {
             show("Save failed: \(error.localizedDescription)")
         }
@@ -127,7 +139,7 @@ struct LogView: View {
 
     private func show(_ message: String) {
         exportMessage = message
-        Task {
+        Task { @MainActor in
             try? await Task.sleep(for: .seconds(4))
             if exportMessage == message { exportMessage = nil }
         }

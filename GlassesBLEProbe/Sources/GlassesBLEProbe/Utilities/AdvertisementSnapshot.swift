@@ -60,8 +60,12 @@ struct AdvertisementSnapshot: Sendable, Equatable {
         serviceUUIDs = uuids.map(\.uuidString)
 
         if let raw = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data] {
+            // `uniquingKeysWith:` rather than `uniqueKeysWithValues:` — these
+            // keys come from the peripheral, and the latter traps on a
+            // duplicate, which would let a buggy device crash the app.
             serviceData = Dictionary(
-                uniqueKeysWithValues: raw.map { ($0.key.uuidString, $0.value) }
+                raw.map { ($0.key.uuidString, $0.value) },
+                uniquingKeysWith: { $1 }
             )
         }
 

@@ -3,8 +3,13 @@ import SwiftUI
 struct PeripheralListView: View {
     @ObservedObject var ble: BLEManager
 
+    /// Bound to the split view's detail column. The row itself must not be a
+    /// `Button`, or it would swallow the selection tap — connect/disconnect is
+    /// a separate control.
+    @Binding var selection: UUID?
+
     var body: some View {
-        List(ble.peripherals) { peripheral in
+        List(ble.peripherals, selection: $selection) { peripheral in
             PeripheralRow(peripheral: peripheral, ble: ble)
         }
         .navigationTitle("Peripherals")
@@ -30,7 +35,7 @@ struct PeripheralListView: View {
                 } label: {
                     Label("Scan", systemImage: "arrow.clockwise")
                 }
-                .disabled(!ble.scanState.canScan)
+                .disabled(!ble.scanState.canStartScan)
             }
         }
     }
@@ -78,58 +83,53 @@ struct PeripheralRow: View {
     @ObservedObject var ble: BLEManager
 
     var body: some View {
-        Button {
-            ble.toggleConnection(for: peripheral)
-        } label: {
-            HStack(alignment: .top, spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(peripheral.name)
-                        .fontWeight(.medium)
-                        .lineLimit(1)
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(peripheral.name)
+                    .fontWeight(.medium)
+                    .lineLimit(1)
 
-                    Text(peripheral.id.uuidString)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                Text(peripheral.id.uuidString)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
 
+                HStack(spacing: 6) {
+                    RSSIBadge(rssi: peripheral.rssi)
                     if let company = peripheral.advertisement.companyIdentifier {
                         Text(companyLabel(company))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
                 }
-
-                Spacer(minLength: 4)
-
-                VStack(alignment: .trailing, spacing: 4) {
-                    RSSIBadge(rssi: peripheral.rssi)
-                    connectionBadge
-                }
             }
-            .contentShape(Rectangle())
+
+            Spacer(minLength: 4)
+
+            connectControl
         }
-        .buttonStyle(.plain)
+        .padding(.vertical, 2)
     }
 
     private func companyLabel(_ identifier: UInt16) -> String {
-        let hex = String(format: "0x%04X", identifier)
-        return CompanyRegistry.name(for: identifier) ?? hex
+        CompanyRegistry.name(for: identifier) ?? String(format: "0x%04X", identifier)
     }
 
     @ViewBuilder
-    private var connectionBadge: some View {
+    private var connectControl: some View {
         switch peripheral.connectionState {
-        case .connected:
-            Text("Connected")
-                .font(.caption2)
-                .foregroundStyle(.green)
         case .connecting:
-            Text("Connecting…")
-                .font(.caption2)
-                .foregroundStyle(.orange)
+            ProgressView().controlSize(.small)
+        case .connected:
+            Button("Disconnect") { ble.disconnect(from: peripheral) }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(.green)
         case .disconnected:
-            EmptyView()
+            Button("Connect") { ble.connect(to: peripheral) }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
         }
     }
 }

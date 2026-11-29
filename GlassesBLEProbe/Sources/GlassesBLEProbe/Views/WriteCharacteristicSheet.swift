@@ -11,8 +11,12 @@ struct WriteCharacteristicSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var hexInput = ""
-    @State private var withResponse = true
     @State private var parseError: String?
+
+    /// Defaulted in `onAppear` from what the characteristic actually supports.
+    /// Starting at `true` unconditionally made every send to a
+    /// write-without-response-only characteristic log a spurious warning.
+    @State private var withResponse = false
 
     /// Parsed bytes, or `nil` while the field is empty or malformed.
     private var parsedBytes: [UInt8]? {
@@ -38,7 +42,7 @@ struct WriteCharacteristicSheet: View {
                         #endif
                         .onSubmit { send() }
 
-                    if characteristic.properties.contains(.write) {
+                    if characteristic.supportsWriteWithResponse {
                         Toggle("Request a response", isOn: $withResponse)
                     }
                 } header: {
@@ -74,6 +78,7 @@ struct WriteCharacteristicSheet: View {
                 }
             }
             .formStyle(.grouped)
+            .onAppear { withResponse = characteristic.supportsWriteWithResponse }
             .navigationTitle("Write Payload")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

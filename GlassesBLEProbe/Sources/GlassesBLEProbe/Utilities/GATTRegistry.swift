@@ -66,12 +66,13 @@ enum GATTRegistry {
         "1844": "Volume Control",
         "1845": "Volume Offset Control",
         "184E": "Audio Stream Control",
+        "FD6F": "Exposure Notification",
         "FE59": "Nordic DFU (OTA update)",
 
-        // Vendor services common in wearables and audio devices. These are
-        // 128-bit and have no short form, so they are keyed in full.
+        // Vendor service with no 16-bit short form, so keyed in full. Common
+        // in wearables: a generic serial pipe, and a likely place for a
+        // proprietary protocol to live.
         "6E400001-B5A3-F393-E0A9-E50E24DCCA9E": "Nordic UART (NUS)",
-        "0000FD6F-0000-1000-8000-00805F9B34FB": "Exposure Notification",
     ]
 
     // MARK: - Characteristics
@@ -130,14 +131,14 @@ enum GATTRegistry {
 
     // MARK: - Lookup
 
+    /// `normalise` already returns the uppercased full string for a
+    /// vendor-defined UUID, so one lookup covers both short and 128-bit keys.
     static func serviceName(for uuid: CBUUID) -> String? {
-        let key = normalise(uuid)
-        return serviceNames[key] ?? serviceNames[uuid.uuidString.uppercased()]
+        serviceNames[normalise(uuid)]
     }
 
     static func characteristicName(for uuid: CBUUID) -> String? {
-        let key = normalise(uuid)
-        return characteristicNames[key] ?? characteristicNames[uuid.uuidString.uppercased()]
+        characteristicNames[normalise(uuid)]
     }
 
     /// Whether this UUID is a Bluetooth SIG assigned number rather than a

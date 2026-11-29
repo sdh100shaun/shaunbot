@@ -1,24 +1,35 @@
 import Foundation
+import Combine
 import CoreBluetooth
 
 /// Central coordinator for all CoreBluetooth work.
 ///
 /// ## Threading
 ///
-/// The `CBCentralManager` is created with `queue: .main`, so every delegate
-/// callback is already delivered on the main thread. The delegate methods are
-/// therefore marked `nonisolated` (to satisfy the non-isolated protocol
-/// requirements) and immediately re-enter the main actor with
-/// `MainActor.assumeIsolated`, which is a *synchronous* assertion rather than
-/// an async hop.
+/// The `CBCentralManager` is created on `Self.delegateQueue`, which is
+/// `.main`, so every delegate callback is already delivered on the main
+/// thread. The delegate methods are therefore marked `nonisolated` (to satisfy
+/// the non-isolated protocol requirements) and immediately re-enter the main
+/// actor with `MainActor.assumeIsolated`, which is a *synchronous* assertion
+/// rather than an async hop.
 ///
 /// That distinction is load-bearing. Hopping with `Task { @MainActor in … }`
 /// would defer the body past the end of the callback, and CoreBluetooth
 /// reuses its objects: by the time a deferred block ran, `characteristic.value`
 /// could already hold the *next* notification's bytes, and two callbacks could
 /// be reordered. Reading synchronously inside the callback avoids both.
+///
+/// Every delegate method below copies the values it needs before entering the
+/// block. If `delegateQueue` is ever changed away from `.main`, every one of
+/// those `assumeIsolated` calls becomes a hard crash.
 @MainActor
 final class BLEManager: NSObject, ObservableObject {
+
+    /// The queue CoreBluetooth delivers callbacks on.
+    ///
+    /// **Invariant:** this must stay `.main`. The `assumeIsolated` calls in the
+    /// delegate conformances below depend on it.
+    private static let delegateQueue: DispatchQueue = .main
 
     // MARK: - Published state
 
@@ -37,12 +48,8 @@ final class BLEManager: NSObject, ObservableObject {
 
         var isScanning: Bool { self == .scanning }
 
-        var canScan: Bool {
-            switch self {
-            case .idle, .scanning: return true
-            case .initialising, .unavailable: return false
-            }
-        }
+        /// Whether a *new* scan can be started right now.
+        var canStartScan: Bool { self == .idle }
     }
 
     // MARK: - Private state
@@ -68,13 +75,16 @@ final class BLEManager: NSObject, ObservableObject {
             appendLog("Ignoring malformed service UUID in Info.plist: '\(bad)'", level: .warning)
         }
 
-        central = CBCentralManager(delegate: self, queue: .main)
+        central = CBCentralManager(delegate: self, queue: Self.delegateQueue)
     }
 
-    // No `deinit` cleanup is needed for `scanTimeoutTask`: it captures `self`
-    // weakly, so it neither keeps this object alive nor touches it after
-    // teardown. (A `deinit` is `nonisolated`, so reaching an actor-isolated
-    // stored property from one is a concurrency error anyway.)
+    deinit {
+        // `[weak self]` already stops the task from touching a dead object,
+        // but cancelling avoids leaving it asleep for the rest of the scan
+        // duration. A nonisolated `deinit` may access its own stored
+        // properties, which is what makes this legal on a @MainActor class.
+        scanTimeoutTask?.cancel()
+    }
 
     // MARK: - Scanning
 
@@ -90,7 +100,8 @@ final class BLEManager: NSObject, ObservableObject {
         let retained = peripherals.filter { $0.connectionState != .disconnected }
         peripherals = retained
         peripheralsByID = Dictionary(
-            uniqueKeysWithValues: retained.map { ($0.id, $0) }
+            retained.map { ($0.id, $0) },
+            uniquingKeysWith: { $1 }
         )
 
         scanState = .scanning
@@ -150,21 +161,21 @@ final class BLEManager: NSObject, ObservableObject {
     // MARK: - Characteristic operations
 
     func read(_ wrapper: DiscoveredCharacteristic) {
-        guard let peripheral = owningPeripheral(of: wrapper) else { return }
+        guard let owner = connectedOwner(of: wrapper) else { return }
         guard wrapper.isReadable else {
             appendLog("\(wrapper.displayName) is not readable.", level: .warning)
             return
         }
-        peripheral.peripheral.readValue(for: wrapper.characteristic)
+        owner.peripheral.readValue(for: wrapper.characteristic)
     }
 
     func setNotify(_ enabled: Bool, for wrapper: DiscoveredCharacteristic) {
-        guard let peripheral = owningPeripheral(of: wrapper) else { return }
+        guard let owner = connectedOwner(of: wrapper) else { return }
         guard wrapper.isSubscribable else {
             appendLog("\(wrapper.displayName) does not support notifications.", level: .warning)
             return
         }
-        peripheral.peripheral.setNotifyValue(enabled, for: wrapper.characteristic)
+        owner.peripheral.setNotifyValue(enabled, for: wrapper.characteristic)
     }
 
     /// Writes raw bytes to a characteristic.
@@ -176,30 +187,20 @@ final class BLEManager: NSObject, ObservableObject {
         to wrapper: DiscoveredCharacteristic,
         withResponse: Bool = true
     ) {
-        guard let peripheral = owningPeripheral(of: wrapper) else { return }
+        guard let owner = connectedOwner(of: wrapper) else { return }
         guard wrapper.isWritable else {
             appendLog("\(wrapper.displayName) is not writable.", level: .warning)
             return
         }
 
-        // Fall back to the type the characteristic actually supports.
-        let type: CBCharacteristicWriteType
-        if withResponse, wrapper.properties.contains(.write) {
-            type = .withResponse
-        } else if wrapper.properties.contains(.writeWithoutResponse) {
-            type = .withoutResponse
-            if withResponse {
-                appendLog(
-                    "\(wrapper.displayName) only supports write-without-response; sending that instead.",
-                    level: .warning
-                )
-            }
-        } else {
-            type = .withResponse
-        }
+        // Fall back to whichever write type the characteristic supports.
+        let type: CBCharacteristicWriteType =
+            (withResponse && wrapper.supportsWriteWithResponse) ? .withResponse
+            : wrapper.properties.contains(.writeWithoutResponse) ? .withoutResponse
+            : .withResponse
 
         let data = Data(bytes)
-        let limit = peripheral.peripheral.maximumWriteValueLength(for: type)
+        let limit = owner.peripheral.maximumWriteValueLength(for: type)
         if data.count > limit {
             appendLog(
                 "Payload is \(data.count) bytes but the negotiated limit for this write type is \(limit).",
@@ -207,10 +208,11 @@ final class BLEManager: NSObject, ObservableObject {
             )
         }
 
-        peripheral.peripheral.writeValue(data, for: wrapper.characteristic, type: type)
+        owner.peripheral.writeValue(data, for: wrapper.characteristic, type: type)
         wrapper.record(data, direction: .outbound)
         appendLog(
-            "TX \(wrapper.uuid.uuidString) [\(HexFormatter.spaced(data))]",
+            "TX \(wrapper.uuid.uuidString) [\(HexFormatter.spaced(data))]"
+                + (type == .withResponse ? " (awaiting ack)" : " (no ack requested)"),
             level: .outbound
         )
     }
@@ -218,20 +220,24 @@ final class BLEManager: NSObject, ObservableObject {
     // MARK: - Log
 
     func clearLog() {
+        // Deliberately silent: re-appending here would mean `log` is never
+        // empty, which would leave the log controls permanently enabled.
         log.removeAll()
-        appendLog("Log cleared.")
     }
 
-    /// The whole log as tab-separated lines, for export or diffing.
-    func exportedLog() -> String {
-        log.map(\.exportLine).joined(separator: "\n")
-    }
-
-    /// Writes the log to a file and returns its URL.
+    /// Serialises the supplied entries as tab-separated lines.
     ///
-    /// Lands in the app's Documents directory, so no device identifiers leave
-    /// the sandbox unless the user shares the file deliberately.
-    func writeLogToDocuments() throws -> URL {
+    /// Takes the entries rather than reading `log` so the caller can export
+    /// exactly what the user has filtered the view down to.
+    func exportedLog(_ entries: [BLELogEntry]? = nil) -> String {
+        (entries ?? log).map(\.exportLine).joined(separator: "\n")
+    }
+
+    /// Writes the supplied entries to a file and returns its URL.
+    ///
+    /// Lands in the app's own Documents container, so nothing leaves the
+    /// sandbox unless the user shares the file deliberately.
+    func writeLogToDocuments(_ entries: [BLELogEntry]? = nil) throws -> URL {
         let directory = try FileManager.default.url(
             for: .documentDirectory,
             in: .userDomainMask,
@@ -241,8 +247,8 @@ final class BLEManager: NSObject, ObservableObject {
         let stamp = Int(Date.now.timeIntervalSince1970)
         let url = directory.appendingPathComponent("ble-capture-\(stamp).tsv")
         let header = "# timestamp\tlevel\tmessage\n"
-        try (header + exportedLog()).write(to: url, atomically: true, encoding: .utf8)
-        appendLog("Log written to \(url.lastPathComponent).")
+        try (header + exportedLog(entries)).write(to: url, atomically: true, encoding: .utf8)
+        appendLog("Log written to \(url.path).")
         return url
     }
 
@@ -255,14 +261,16 @@ final class BLEManager: NSObject, ObservableObject {
         }
     }
 
-    /// The connected peripheral that owns a characteristic wrapper, if any.
-    private func owningPeripheral(
+    /// The connected peripheral that owns a characteristic wrapper.
+    ///
+    /// Uses the wrapper's recorded `peripheralID` rather than searching every
+    /// known peripheral's characteristics.
+    private func connectedOwner(
         of wrapper: DiscoveredCharacteristic
     ) -> DiscoveredPeripheral? {
-        guard let peripheral = peripheralsByID.values.first(where: { candidate in
-            candidate.allCharacteristics.contains { $0 === wrapper }
-        }) else {
-            appendLog("No peripheral owns \(wrapper.displayName).", level: .error)
+        guard let peripheral = peripheralsByID[wrapper.peripheralID] else {
+            // Ordinary after a disconnect clears the wrappers, so not an error.
+            appendLog("\(wrapper.displayName) is no longer available.", level: .warning)
             return nil
         }
         guard peripheral.connectionState.isConnected else {
@@ -270,6 +278,82 @@ final class BLEManager: NSObject, ObservableObject {
             return nil
         }
         return peripheral
+    }
+
+    /// Rebinds freshly discovered CoreBluetooth objects onto existing wrappers
+    /// where possible, so captured `valueHistory` survives rediscovery.
+    ///
+    /// Matched on UUID *and ordinal position*. Object identity fails across a
+    /// reconnect (CoreBluetooth allocates new instances), and UUID alone fails
+    /// when a peripheral exposes duplicates.
+    private static func reuseKey(_ uuid: CBUUID, _ ordinal: Int) -> String {
+        "\(uuid.uuidString)#\(ordinal)"
+    }
+
+    private func mergedServices(
+        _ cbServices: [CBService],
+        reusing existing: [DiscoveredService]
+    ) -> [DiscoveredService] {
+        var pool: [String: DiscoveredService] = [:]
+        var seen: [CBUUID: Int] = [:]
+        for wrapper in existing {
+            let ordinal = seen[wrapper.uuid, default: 0]
+            seen[wrapper.uuid] = ordinal + 1
+            pool[Self.reuseKey(wrapper.uuid, ordinal)] = wrapper
+        }
+
+        var assigned: [CBUUID: Int] = [:]
+        return cbServices.map { cbService in
+            let ordinal = assigned[cbService.uuid, default: 0]
+            assigned[cbService.uuid] = ordinal + 1
+            if let reused = pool[Self.reuseKey(cbService.uuid, ordinal)] {
+                reused.adopt(cbService)
+                return reused
+            }
+            return DiscoveredService(service: cbService)
+        }
+    }
+
+    private func mergedCharacteristics(
+        _ cbCharacteristics: [CBCharacteristic],
+        reusing existing: [DiscoveredCharacteristic],
+        peripheralID: UUID
+    ) -> [DiscoveredCharacteristic] {
+        var pool: [String: DiscoveredCharacteristic] = [:]
+        var seen: [CBUUID: Int] = [:]
+        for wrapper in existing {
+            let ordinal = seen[wrapper.uuid, default: 0]
+            seen[wrapper.uuid] = ordinal + 1
+            pool[Self.reuseKey(wrapper.uuid, ordinal)] = wrapper
+        }
+
+        var assigned: [CBUUID: Int] = [:]
+        return cbCharacteristics.map { cbCharacteristic in
+            let ordinal = assigned[cbCharacteristic.uuid, default: 0]
+            assigned[cbCharacteristic.uuid] = ordinal + 1
+            if let reused = pool[Self.reuseKey(cbCharacteristic.uuid, ordinal)] {
+                reused.adopt(cbCharacteristic)
+                return reused
+            }
+            return DiscoveredCharacteristic(
+                characteristic: cbCharacteristic,
+                peripheralID: peripheralID
+            )
+        }
+    }
+
+    /// Clears connection state when the radio goes away underneath us —
+    /// CoreBluetooth sends no disconnect callbacks in that case.
+    private func handleRadioLoss() {
+        // Cancelled unconditionally: the caller has usually already overwritten
+        // `scanState`, so testing it here would never fire.
+        scanTimeoutTask?.cancel()
+        scanTimeoutTask = nil
+
+        for peripheral in peripherals where peripheral.connectionState != .disconnected {
+            peripheral.connectionState = .disconnected
+        }
+        connectedPeripheral = nil
     }
 }
 
@@ -284,19 +368,20 @@ extension BLEManager: CBCentralManagerDelegate {
                 scanState = .idle
                 appendLog("Bluetooth ready.")
             case .poweredOff:
+                handleRadioLoss()
                 scanState = .unavailable("Bluetooth is turned off.")
                 appendLog("Bluetooth turned off.", level: .warning)
-                handleRadioLoss()
             case .unauthorized:
+                handleRadioLoss()
                 scanState = .unavailable("This app is not authorised to use Bluetooth.")
                 appendLog("Bluetooth permission denied.", level: .error)
             case .unsupported:
                 scanState = .unavailable("Bluetooth LE is not supported on this device.")
                 appendLog("Bluetooth LE unsupported.", level: .error)
             case .resetting:
+                handleRadioLoss()
                 scanState = .unavailable("Bluetooth is restarting…")
                 appendLog("Bluetooth is resetting.", level: .warning)
-                handleRadioLoss()
             case .unknown:
                 scanState = .initialising
             @unknown default:
@@ -311,8 +396,8 @@ extension BLEManager: CBCentralManagerDelegate {
         advertisementData: [String: Any],
         rssi RSSI: NSNumber
     ) {
-        // Snapshot the advertisement synchronously: the dictionary is only
-        // valid for the duration of this callback.
+        // Snapshot synchronously: the dictionary is only valid for the
+        // duration of this callback.
         let snapshot = AdvertisementSnapshot(advertisementData)
         let rssiValue = RSSI.intValue
         let gapName = peripheral.name
@@ -320,11 +405,20 @@ extension BLEManager: CBCentralManagerDelegate {
         MainActor.assumeIsolated {
             if let existing = peripheralsByID[peripheral.identifier] {
                 // With duplicate discoveries enabled this fires on every
-                // advertisement, keeping RSSI and manufacturer data live.
-                existing.rssi = rssiValue
-                existing.advertisement = snapshot
-                if let gapName, existing.name != gapName {
-                    existing.name = gapName
+                // advertisement — tens of times a second per device — so only
+                // publish when something actually changed. Otherwise every
+                // row in the list is invalidated continuously.
+                if existing.rssi != rssiValue {
+                    existing.rssi = rssiValue
+                }
+                if existing.advertisement != snapshot {
+                    existing.advertisement = snapshot
+                }
+                // A device may start advertising a name only later.
+                if let better = gapName ?? snapshot.localName,
+                   existing.name != better,
+                   existing.hasPlaceholderName || gapName != nil {
+                    existing.name = better
                 }
                 return
             }
@@ -354,9 +448,10 @@ extension BLEManager: CBCentralManagerDelegate {
             connectedPeripheral = discovered
             peripheral.delegate = self
             appendLog("Connected to \(discovered.name). Discovering services…")
-            peripheral.discoverServices(configuration.targetServiceUUIDs.isEmpty
-                ? nil
-                : configuration.targetServiceUUIDs)
+            // Always `nil`: the configured filter narrows *scanning*, not GATT
+            // enumeration. A probe tool should show everything the peripheral
+            // exposes once connected.
+            peripheral.discoverServices(nil)
         }
     }
 
@@ -384,10 +479,10 @@ extension BLEManager: CBCentralManagerDelegate {
             guard let discovered = peripheralsByID[peripheral.identifier] else { return }
             discovered.connectionState = .disconnected
 
-            // CoreBluetooth invalidates the service/characteristic objects on
-            // disconnect, so drop the wrappers rather than let the UI hold
-            // references that can no longer be used.
-            discovered.services.removeAll()
+            // The service and characteristic wrappers are kept deliberately.
+            // CoreBluetooth invalidates its own objects, but our wrappers hold
+            // snapshotted properties and the captured `valueHistory`, which is
+            // the whole point of the tool. They are rebound on reconnect.
 
             if connectedPeripheral?.id == discovered.id {
                 connectedPeripheral = nil
@@ -400,20 +495,6 @@ extension BLEManager: CBCentralManagerDelegate {
             }
         }
     }
-
-    /// Clears connection state when the radio goes away underneath us —
-    /// CoreBluetooth does not send disconnect callbacks in that case.
-    private func handleRadioLoss() {
-        for peripheral in peripherals where peripheral.connectionState != .disconnected {
-            peripheral.connectionState = .disconnected
-            peripheral.services.removeAll()
-        }
-        connectedPeripheral = nil
-        if scanState.isScanning {
-            scanTimeoutTask?.cancel()
-            scanTimeoutTask = nil
-        }
-    }
 }
 
 // MARK: - CBPeripheralDelegate
@@ -424,8 +505,8 @@ extension BLEManager: CBPeripheralDelegate {
         _ peripheral: CBPeripheral,
         didDiscoverServices error: Error?
     ) {
-        // Read `peripheral.services` synchronously — it is mutated by
-        // CoreBluetooth as discovery proceeds.
+        // Read `peripheral.services` synchronously — CoreBluetooth mutates it
+        // as discovery proceeds.
         let services = peripheral.services ?? []
         let reason = error?.localizedDescription
 
@@ -437,7 +518,7 @@ extension BLEManager: CBPeripheralDelegate {
                 return
             }
 
-            discovered.services = services.map(DiscoveredService.init(service:))
+            discovered.services = mergedServices(services, reusing: discovered.services)
             appendLog("Found \(services.count) service(s) on \(discovered.name).")
 
             for service in services {
@@ -468,8 +549,10 @@ extension BLEManager: CBPeripheralDelegate {
                 return
             }
 
-            wrapper.characteristics = characteristics.map(
-                DiscoveredCharacteristic.init(characteristic:)
+            wrapper.characteristics = mergedCharacteristics(
+                characteristics,
+                reusing: wrapper.characteristics,
+                peripheralID: discovered.id
             )
             appendLog(
                 "\(wrapper.displayName) (\(wrapper.uuid.uuidString)): \(characteristics.count) characteristic(s)."
@@ -524,9 +607,17 @@ extension BLEManager: CBPeripheralDelegate {
         error: Error?
     ) {
         let uuidString = characteristic.uuid.uuidString
-        guard let reason = error?.localizedDescription else { return }
+        let reason = error?.localizedDescription
+
         MainActor.assumeIsolated {
-            appendLog("Write failed on \(uuidString): \(reason)", level: .error)
+            if let reason {
+                appendLog("Write failed on \(uuidString): \(reason)", level: .error)
+            } else {
+                // Logged explicitly: `write()` reports the TX optimistically,
+                // before the peripheral has acknowledged it. Without this an
+                // ACKed write is indistinguishable from a dropped one.
+                appendLog("TX acknowledged by \(uuidString).", level: .outbound)
+            }
         }
     }
 
@@ -540,16 +631,14 @@ extension BLEManager: CBPeripheralDelegate {
         let reason = error?.localizedDescription
 
         MainActor.assumeIsolated {
-            let wrapper = peripheralsByID[peripheral.identifier]?
-                .characteristic(for: characteristic)
-
             if let reason {
                 appendLog("Could not change notifications on \(uuidString): \(reason)",
                           level: .error)
                 return
             }
-
-            wrapper?.isNotifying = isNotifying
+            peripheralsByID[peripheral.identifier]?
+                .characteristic(for: characteristic)?
+                .isNotifying = isNotifying
             appendLog("Notifications \(isNotifying ? "on" : "off") for \(uuidString).")
         }
     }
@@ -558,15 +647,16 @@ extension BLEManager: CBPeripheralDelegate {
         _ peripheral: CBPeripheral,
         didModifyServices invalidatedServices: [CBService]
     ) {
+        let count = invalidatedServices.count
         MainActor.assumeIsolated {
             guard let discovered = peripheralsByID[peripheral.identifier] else { return }
             appendLog(
-                "\(invalidatedServices.count) service(s) invalidated on \(discovered.name); rediscovering.",
+                "\(count) service(s) invalidated on \(discovered.name); rediscovering.",
                 level: .warning
             )
-            // Drop the invalidated wrappers by identity, then rediscover.
-            let stale = Set(invalidatedServices.map(ObjectIdentifier.init))
-            discovered.services.removeAll { stale.contains(ObjectIdentifier($0.service)) }
+            // No pruning here: `mergedServices` rebuilds the list from whatever
+            // rediscovery returns, rebinding surviving wrappers and dropping
+            // the rest, so removing them first would be redundant.
             peripheral.discoverServices(nil)
         }
     }

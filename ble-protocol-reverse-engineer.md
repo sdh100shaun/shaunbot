@@ -83,111 +83,91 @@
 
 ## 4. Build a minimal CoreBluetooth test app in Swift
 
-1. **Create a new Xcode project**
-   - `File > New > Project…`
-   - Choose **App** (SwiftUI or UIKit).
-   - Name it something like `GlassesBLEProbe`.
+A working app now lives in [`GlassesBLEProbe/`](GlassesBLEProbe/) — see its
+[README](GlassesBLEProbe/README.md) for build and configuration steps. It
+covers everything this section used to sketch, plus advertisement decoding and
+log export.
 
-2. **Add CoreBluetooth**
-   - In your main file, import:
-     ```swift
-     import CoreBluetooth
-     ```
+```bash
+brew install xcodegen
+cd GlassesBLEProbe
+cp Info.plist.template Info.plist   # then set BLEDeviceNameFilter
+xcodegen generate && open GlassesBLEProbe.xcodeproj
+```
 
-3. **Implement a simple central manager**
+### What it gives you
 
-   ```swift
-   import Foundation
-   import CoreBluetooth
+| Capability | Where |
+|------------|-------|
+| Scan with name / service-UUID filters | `BLEManager.startScan()` |
+| Advertisement decode, incl. manufacturer data | `AdvertisementSnapshot` |
+| Full GATT walk with properties | Services tab |
+| Auto-subscribe to notify/indicate | `BLEAutoSubscribeToNotifications` |
+| Hex + ASCII value history per characteristic | `DiscoveredCharacteristic` |
+| Send arbitrary hex payloads | Write sheet |
+| TSV log export for diffing | Log tab → **Save** |
 
-   class BLEManager: NSObject, ObservableObject {
-       private var central: CBCentralManager!
-       @Published var peripherals: [CBPeripheral] = []
-       private var targetPeripheral: CBPeripheral?
+### Two things worth understanding before you modify it
 
-       override init() {
-           super.init()
-           central = CBCentralManager(delegate: self, queue: nil)
-       }
-   }
+**1. Copy values synchronously inside delegate callbacks.**
 
-   extension BLEManager: CBCentralManagerDelegate {
-       func centralManagerDidUpdateState(_ central: CBCentralManager) {
-           if central.state == .poweredOn {
-               central.scanForPeripherals(withServices: nil, options: nil)
-           }
-       }
+This is the mistake that is easiest to make and hardest to notice. CoreBluetooth
+reuses its objects, so a callback's data is only valid *during* that callback:
 
-       func centralManager(_ central: CBCentralManager,
-                           didDiscover peripheral: CBPeripheral,
-                           advertisementData: [String : Any],
-                           rssi RSSI: NSNumber) {
-           if !peripherals.contains(where: { $0.identifier == peripheral.identifier }) {
-               peripherals.append(peripheral)
-           }
+```swift
+// WRONG — `characteristic.value` may hold the NEXT notification's bytes
+// by the time this runs, and two callbacks can be reordered.
+func peripheral(_ p: CBPeripheral,
+                didUpdateValueFor characteristic: CBCharacteristic,
+                error: Error?) {
+    Task { @MainActor in
+        guard let data = characteristic.value else { return }
+        handle(data)
+    }
+}
 
-           if peripheral.name?.contains("Cyan") == true { // adjust name match
-               targetPeripheral = peripheral
-               targetPeripheral?.delegate = self
-               central.stopScan()
-               central.connect(peripheral, options: nil)
-           }
-       }
+// RIGHT — read first, then hand off.
+nonisolated func peripheral(_ p: CBPeripheral,
+                            didUpdateValueFor characteristic: CBCharacteristic,
+                            error: Error?) {
+    let value = characteristic.value          // copied now
+    MainActor.assumeIsolated { handle(value) } // synchronous, no hop
+}
+```
 
-       func centralManager(_ central: CBCentralManager,
-                           didConnect peripheral: CBPeripheral) {
-           peripheral.discoverServices(nil)
-       }
-   }
+`assumeIsolated` is valid here only because the manager is created with
+`queue: .main`, so callbacks already arrive on the main thread. The same applies
+to `peripheral.services` and `service.characteristics`, which CoreBluetooth
+mutates as discovery proceeds.
 
-   extension BLEManager: CBPeripheralDelegate {
-       func peripheral(_ peripheral: CBPeripheral,
-                       didDiscoverServices error: Error?) {
-           peripheral.services?.forEach { service in
-               peripheral.discoverCharacteristics(nil, for: service)
-           }
-       }
+**2. Don't key anything on a CBUUID.**
 
-       func peripheral(_ peripheral: CBPeripheral,
-                       didDiscoverCharacteristicsFor service: CBService,
-                       error: Error?) {
-           service.characteristics?.forEach { characteristic in
-               if characteristic.properties.contains(.notify) {
-                   peripheral.setNotifyValue(true, for: characteristic)
-               }
-               if characteristic.properties.contains(.read) {
-                   peripheral.readValue(for: characteristic)
-               }
-           }
-       }
+A peripheral may legally expose several services — or characteristics — sharing
+one UUID. Match on object identity (`===`) and give your own wrappers their own
+`id`, or updates will be routed to whichever was discovered first and SwiftUI's
+`ForEach` will misbehave on the duplicate ids.
 
-       func peripheral(_ peripheral: CBPeripheral,
-                       didUpdateValueFor characteristic: CBCharacteristic,
-                       error: Error?) {
-           if let data = characteristic.value {
-               print("Char \(characteristic.uuid): \(data as NSData)")
-           }
-       }
-   }
-   ```
+### Run and interact
 
-4. **Hook into SwiftUI (if using SwiftUI)**
-   - In your `App` or main view, create and observe `BLEManager` to show a list of discovered peripherals and logs.
+Connect, then exercise the device while watching the Log tab:
 
-5. **Run and interact**
-   - Build & run on your Mac or iPhone.
-   - Connect to the glasses.
-   - Watch console output as you:
-     - Tap the frame.
-     - Use buttons.
-     - Trigger voice wake word.
-   - Note which characteristic UUIDs produce notifications and what the bytes look like.
+- Tap the frame
+- Press each button
+- Trigger the voice wake word
+- Let the battery level change
 
-6. **Reference docs**
-   - Core Bluetooth Programming Guide:
-     https://developer.apple.com/library/archive/documentation/NetworkingInternetWeb/Conceptual/CoreBluetooth_concepts/
-   - Core Bluetooth Framework Reference:
-     https://developer.apple.com/documentation/corebluetooth
+Note which characteristic UUIDs fire, and what the bytes look like. The
+**CUSTOM** badge marks vendor-defined UUIDs — those are where an undocumented
+protocol lives, since the standard ones already have published meanings.
+
+### Reference docs
+
+- Core Bluetooth Programming Guide:
+  https://developer.apple.com/library/archive/documentation/NetworkingInternetWeb/Conceptual/CoreBluetooth_concepts/
+- Core Bluetooth Framework Reference:
+  https://developer.apple.com/documentation/corebluetooth
+- Assigned numbers (service / characteristic / company IDs):
+  https://www.bluetooth.com/specifications/assigned-numbers/
 
 ---
 
@@ -235,22 +215,33 @@
 
 ---
 
-## 6. Implement a command sender in Swift
+## 6. Send commands
 
-Once you have a hypothesis for a writable command characteristic, test it:
+Once you have a hypothesis for a writable command characteristic, test it from
+the app's **Write** sheet — tap *Write* on any writable characteristic, type
+hex bytes, and send. It accepts space-, comma- or colon-separated bytes, or an
+unseparated run such as `AA01FF`.
 
-```swift
-func sendCommand(_ bytes: [UInt8], to characteristic: CBCharacteristic) {
-    let data = Data(bytes)
-    targetPeripheral?.writeValue(
-        data,
-        for: characteristic,
-        type: .withResponse  // or .withoutResponse
-    )
-}
-```
+Watch for three things in the log:
 
-Try sending known byte patterns and observe how the glasses respond (LEDs, audio, gestures).
+- **`TX … (awaiting ack)`** followed by **`TX acknowledged by …`** — the write
+  landed. A `TX` with no acknowledgement means it was dropped, which is why the
+  two are logged separately.
+- **An `RX` on another characteristic** — many devices answer a command on a
+  separate notify characteristic rather than in the write response.
+- **A physical response** — LED, audio, haptic.
+
+Two gotchas when guessing payloads:
+
+- `maximumWriteValueLength(for:)` differs between `.withResponse` and
+  `.withoutResponse`. The app warns when a payload exceeds the negotiated
+  limit, but an over-long write is simply truncated or rejected.
+- A characteristic exposing only `writeWithoutResponse` can never acknowledge,
+  so absence of an ack proves nothing there. The Write sheet hides the
+  *Request a response* toggle in that case.
+
+If you want this scripted rather than hand-driven, `BLEManager.write(bytes:to:withResponse:)`
+is the single entry point — drive it from a loop to sweep a byte range.
 
 ---
 

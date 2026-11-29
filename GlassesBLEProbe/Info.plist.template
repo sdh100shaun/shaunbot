@@ -58,6 +58,12 @@
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>This app scans for and inspects Bluetooth LE peripherals.</string>
 
+    <!-- ── iOS launch screen ──────────────────────────────────────────────── -->
+    <!-- An empty dict is enough to opt into the native screen size. Without
+         it the iPhone build runs letterboxed. Ignored on macOS. -->
+    <key>UILaunchScreen</key>
+    <dict/>
+
     <!-- ── BLE probe configuration ────────────────────────────────────────── -->
 
     <!-- Substring of your device's advertised name, e.g. "MyGlasses".
