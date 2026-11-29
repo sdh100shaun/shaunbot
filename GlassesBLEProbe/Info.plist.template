@@ -64,6 +64,19 @@
     <key>UILaunchScreen</key>
     <dict/>
 
+    <!-- ── iOS capture retrieval ──────────────────────────────────────────── -->
+    <!-- Saved .tsv captures land in the app's private Documents container.
+         Without these the files are unreachable on iOS: printing the sandbox
+         path does not help, since nothing can browse to it. Together they
+         expose Documents in the Files app and over Finder/iTunes file
+         sharing, so a capture can be pulled off the device for diffing.
+         The Log tab's Share button covers the ad-hoc case. Ignored on macOS. -->
+    <key>UIFileSharingEnabled</key>
+    <true/>
+
+    <key>LSSupportsOpeningDocumentsInPlace</key>
+    <true/>
+
     <!-- ── BLE probe configuration ────────────────────────────────────────── -->
 
     <!-- Substring of your device's advertised name, e.g. "MyGlasses".

@@ -103,9 +103,16 @@ Captured `valueHistory` survives disconnect and reconnect: wrappers are rebound
 to the new CoreBluetooth objects by UUID and ordinal position rather than
 rebuilt, so a reconnect mid-session doesn't throw away your capture.
 
-Saved files land in the app's own container — the Save confirmation prints the
-full path, because under the App Sandbox `.documentDirectory` is
-`~/Library/Containers/<bundle-id>/Data/Documents`, not `~/Documents`.
+Exports are tab-separated with four columns — `timestamp`, `level`, `source`
+(which peripheral) and `message` — and every field is escaped, so a device name
+containing a tab or newline can't corrupt the file. Each Save gets a unique
+filename, so two exports in the same second don't overwrite each other.
+
+On **macOS** the Save confirmation prints the full path; under the App Sandbox
+that is `~/Library/Containers/<bundle-id>/Data/Documents`, not `~/Documents`.
+On **iOS** the container isn't browsable, so use the **Share** button that
+appears after a Save. `UIFileSharingEnabled` and
+`LSSupportsOpeningDocumentsInPlace` also expose the folder in the Files app.
 
 Record what you find in a `PROTOCOL.md`, following the table format in
 [the plan](../ble-protocol-reverse-engineer.md#5-map-the-protocol).

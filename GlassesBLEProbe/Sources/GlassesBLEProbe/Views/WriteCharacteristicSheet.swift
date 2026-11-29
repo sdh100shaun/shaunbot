@@ -89,7 +89,7 @@ struct WriteCharacteristicSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Send") { send() }
-                        .disabled(parsedBytes == nil)
+                        .disabled(parsedBytes == nil || !characteristic.isBound)
                 }
             }
         }
@@ -102,7 +102,10 @@ struct WriteCharacteristicSheet: View {
 
     @ViewBuilder
     private var footer: some View {
-        if let parseError {
+        if !characteristic.isBound {
+            Text("This characteristic is awaiting rediscovery and cannot be written to.")
+                .foregroundStyle(.orange)
+        } else if let parseError {
             Text(parseError).foregroundStyle(.red)
         } else if let parsedBytes {
             Text("\(parsedBytes.count) byte(s): \(HexFormatter.spaced(Data(parsedBytes)))")

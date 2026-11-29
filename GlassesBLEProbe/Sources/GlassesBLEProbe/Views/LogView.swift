@@ -12,6 +12,12 @@ struct LogView: View {
     @State private var filter: Filter = .all
     @State private var exportMessage: String?
 
+    /// The most recently saved capture, offered for sharing.
+    ///
+    /// On iOS the Documents container is not browsable, so without a share
+    /// route a saved capture cannot be retrieved at all.
+    @State private var savedFile: URL?
+
     enum Filter: String, CaseIterable, Identifiable {
         case all     = "All"
         case traffic = "Traffic"
@@ -86,6 +92,13 @@ struct LogView: View {
                     .controlSize(.small)
                     .disabled(ble.log.isEmpty)
 
+                if let savedFile {
+                    ShareLink(item: savedFile) {
+                        Text("Share")
+                    }
+                    .controlSize(.small)
+                }
+
                 // Wrapped rather than passed as `action: ble.clearLog`:
                 // referencing a method on a @MainActor type as a plain
                 // `() -> Void` trips strict-concurrency checking.
@@ -129,9 +142,15 @@ struct LogView: View {
     private func saveLog() {
         do {
             let url = try ble.writeLogToDocuments(exportEntries)
+            savedFile = url
+            #if os(macOS)
             // The full path, not "Documents/…": under the App Sandbox this is
             // ~/Library/Containers/<bundle-id>/Data/Documents, not ~/Documents.
             show("Saved \(exportEntries.count) line(s) to \(url.path)")
+            #else
+            // A path is useless on iOS, where the container is not browsable.
+            show("Saved \(exportEntries.count) line(s) as \(url.lastPathComponent) — use Share to export.")
+            #endif
         } catch {
             show("Save failed: \(error.localizedDescription)")
         }

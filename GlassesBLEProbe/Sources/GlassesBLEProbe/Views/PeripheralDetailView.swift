@@ -202,6 +202,9 @@ struct CharacteristicRow: View {
         .padding(.vertical, 4)
     }
 
+    /// Disabled while the wrapper's CoreBluetooth object is stale — after a
+    /// disconnect or service invalidation, until rediscovery rebinds it. The
+    /// row stays visible because its capture history is still worth reading.
     private var actions: some View {
         HStack(spacing: 6) {
             if characteristic.isReadable {
@@ -222,6 +225,7 @@ struct CharacteristicRow: View {
                     .controlSize(.small)
             }
         }
+        .disabled(!characteristic.isBound)
     }
 }
 

@@ -85,6 +85,11 @@ final class DiscoveredService: Identifiable, ObservableObject {
     /// during a SwiftUI render is undefined behaviour.
     private(set) var isPrimary: Bool
 
+    /// Whether `service` currently points at a live CoreBluetooth object.
+    /// False between a disconnect (or service invalidation) and the rebind
+    /// that follows rediscovery.
+    @Published private(set) var isBound: Bool = true
+
     @Published var characteristics: [DiscoveredCharacteristic] = []
 
     var displayName: String {
@@ -102,6 +107,14 @@ final class DiscoveredService: Identifiable, ObservableObject {
     func adopt(_ cbService: CBService) {
         service = cbService
         isPrimary = cbService.isPrimary
+        isBound = true
+    }
+
+    /// Marks the CoreBluetooth object stale. Capture history is kept; only the
+    /// binding is dropped, so no operation is issued against a dead object.
+    func invalidateBinding() {
+        isBound = false
+        characteristics.forEach { $0.invalidateBinding() }
     }
 }
 
@@ -128,6 +141,18 @@ final class DiscoveredCharacteristic: Identifiable, ObservableObject {
 
     @Published var valueHistory: [BLEValueSnapshot] = []
     @Published var isNotifying: Bool
+
+    /// Whether `characteristic` currently points at a live CoreBluetooth
+    /// object.
+    ///
+    /// Tracked separately from capture history on purpose: the history is
+    /// worth keeping across a disconnect, but the CoreBluetooth object behind
+    /// it is invalidated, and issuing a read, write or subscribe against a
+    /// stale one is undefined. A retained wrapper — in a presented write
+    /// sheet, or during the window while reconnect discovery is still running
+    /// — would otherwise look usable merely because its peripheral reports
+    /// itself connected.
+    @Published private(set) var isBound: Bool = true
 
     /// Caps retained history so a chatty notify characteristic can't grow
     /// without bound during a long capture session.
@@ -170,6 +195,13 @@ final class DiscoveredCharacteristic: Identifiable, ObservableObject {
         characteristic = cbCharacteristic
         properties = cbCharacteristic.properties
         isNotifying = cbCharacteristic.isNotifying
+        isBound = true
+    }
+
+    /// Marks the CoreBluetooth object stale, keeping the capture history.
+    func invalidateBinding() {
+        isBound = false
+        isNotifying = false
     }
 
     func record(_ data: Data, direction: BLEValueSnapshot.Direction) {
@@ -224,15 +256,48 @@ struct BLELogEntry: Identifiable, Sendable {
     let level: Level
     let message: String
 
-    init(_ message: String, level: Level = .info, timestamp: Date = .now) {
+    /// Which peripheral the entry came from, where one applies.
+    ///
+    /// Carried as its own field rather than folded into `message` so the
+    /// export stays machine-readable: with two peripherals connected, or one
+    /// exposing duplicate characteristic UUIDs, a UUID alone does not say
+    /// where a payload came from.
+    let source: String?
+
+    init(
+        _ message: String,
+        level: Level = .info,
+        source: String? = nil,
+        timestamp: Date = .now
+    ) {
         self.message = message
         self.level = level
+        self.source = source
         self.timestamp = timestamp
     }
 
     /// A tab-separated line suitable for export and byte-sequence diffing.
+    ///
+    /// Fields are escaped: messages carry peripheral names and the
+    /// user-configured name filter, and a name containing a tab would add a
+    /// column while a newline would add a whole record, corrupting the file.
     var exportLine: String {
-        "\(timestamp.formatted(.iso8601))\t\(levelTag)\t\(message)"
+        [
+            timestamp.formatted(.iso8601),
+            levelTag,
+            BLELogEntry.escapeField(source ?? "-"),
+            BLELogEntry.escapeField(message),
+        ].joined(separator: "\t")
+    }
+
+    /// Escapes backslash first, so the other replacements stay unambiguous.
+    static func escapeField(_ raw: String) -> String {
+        raw
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\t", with: "\\t")
+            .replacingOccurrences(of: "\r\n", with: "\\n")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\r", with: "\\n")
     }
 
     private var levelTag: String {

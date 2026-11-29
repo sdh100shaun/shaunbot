@@ -10,7 +10,15 @@ struct PeripheralListView: View {
 
     var body: some View {
         List(ble.peripherals, selection: $selection) { peripheral in
-            PeripheralRow(peripheral: peripheral, ble: ble)
+            // NavigationLink, not just the selection binding. The binding
+            // drives the detail column at regular width, but in the collapsed
+            // iPhone presentation the sidebar becomes a NavigationStack and
+            // needs an actual link to push — changing the detail's contents
+            // alone leaves the user sitting on the list. A value-based link
+            // whose value matches the selection type gives both behaviours.
+            NavigationLink(value: peripheral.id) {
+                PeripheralRow(peripheral: peripheral, ble: ble)
+            }
         }
         .navigationTitle("Peripherals")
         .toolbar { scanButton }
