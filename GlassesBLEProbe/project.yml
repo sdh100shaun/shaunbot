@@ -1,0 +1,81 @@
+# XcodeGen manifest — generates GlassesBLEProbe.xcodeproj from this directory.
+#
+#   brew install xcodegen
+#   cd GlassesBLEProbe && xcodegen generate && open GlassesBLEProbe.xcodeproj
+#
+# The generated .xcodeproj is git-ignored; this file is the source of truth.
+
+name: GlassesBLEProbe
+
+options:
+  bundleIdPrefix: com.example.glassesbleprobe
+  deploymentTarget:
+    macOS: "14.0"
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    # SWIFT_VERSION selects the language *mode*, not the compiler release, and
+    # Xcode validates it against a fixed list (4.0, 4.2, 5.0, 6.0). A compiler
+    # version such as "5.9" or "5.10" is rejected outright:
+    #   SWIFT_VERSION '5.10' is unsupported, supported versions are: ...
+    # "5.0" keeps Swift 5 language mode while using Xcode 16's compiler.
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: true
+    # `targeted`, not `complete`. Under `complete` the Xcode 15 SDK (where
+    # SwiftUI's View is not yet @MainActor @preconcurrency) reports the
+    # @StateObject initialiser and every body that touches a @MainActor model
+    # as a violation. Raise this to `complete` once you are on Xcode 16+ and
+    # ready to move to the Swift 6 language mode.
+    SWIFT_STRICT_CONCURRENCY: targeted
+
+targets:
+  # ── macOS app ──────────────────────────────────────────────────────────────
+  GlassesBLEProbe-macOS:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/GlassesBLEProbe
+    settings:
+      base:
+        PRODUCT_NAME: GlassesBLEProbe
+        # Distinct from the iOS target so both can be installed side by side.
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.glassesbleprobe.mac
+        INFOPLIST_FILE: Info.plist
+        CODE_SIGN_ENTITLEMENTS: GlassesBLEProbe.entitlements
+        ENABLE_HARDENED_RUNTIME: true
+        COMBINE_HIDPI_IMAGES: true
+
+  # ── iOS app ────────────────────────────────────────────────────────────────
+  GlassesBLEProbe-iOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/GlassesBLEProbe
+    settings:
+      base:
+        PRODUCT_NAME: GlassesBLEProbe
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.glassesbleprobe.ios
+        INFOPLIST_FILE: Info.plist
+        TARGETED_DEVICE_FAMILY: "1,2"
+        # No INFOPLIST_KEY_* here: those feed Xcode's *generated* plist, and
+        # this target supplies its own. The launch screen is declared as a
+        # UILaunchScreen dict in Info.plist.template instead — without it the
+        # iPhone build runs letterboxed.
+
+schemes:
+  GlassesBLEProbe (macOS):
+    build:
+      targets:
+        GlassesBLEProbe-macOS: all
+    run:
+      config: Debug
+  GlassesBLEProbe (iOS):
+    build:
+      targets:
+        GlassesBLEProbe-iOS: all
+    run:
+      config: Debug

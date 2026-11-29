@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+    "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Info.plist.template
+  ───────────────────
+  Copy to Info.plist (git-ignored) and fill in the values for your device:
+
+      cp Info.plist.template Info.plist
+
+  Nothing device-specific belongs in source control. Every key below is read at
+  launch by BLEConfiguration.swift, so the app itself stays generic.
+
+  ┌───────────────────────────────────┬────────────────────────────────────────┐
+  │ Key                               │ Meaning                                │
+  ├───────────────────────────────────┼────────────────────────────────────────┤
+  │ BLEDeviceNameFilter               │ Case-insensitive substring matched     │
+  │                                   │ against peripheral names. Empty or    │
+  │                                   │ absent → discover every peripheral.   │
+  │ BLETargetServiceUUIDs             │ Comma-separated service UUIDs to       │
+  │                                   │ restrict the scan. 16-, 32- or 128-bit │
+  │                                   │ forms. Empty → scan for all services.  │
+  │                                   │ Malformed entries are logged, not      │
+  │                                   │ silently dropped.                      │
+  │ BLEScanDurationSeconds            │ Seconds before the scan auto-stops.    │
+  │                                   │ Default 30.                            │
+  │ BLEAllowDuplicateDiscoveries      │ Report every advertisement, not just   │
+  │                                   │ the first. Keeps RSSI and manufacturer │
+  │                                   │ data live. Default true.               │
+  │ BLEAutoSubscribeToNotifications   │ Subscribe to notify/indicate and read  │
+  │                                   │ readable characteristics on discovery. │
+  │                                   │ Default true.                          │
+  └───────────────────────────────────┴────────────────────────────────────────┘
+-->
+<plist version="1.0">
+<dict>
+
+    <!-- ── App metadata (filled in by the build settings) ─────────────────── -->
+    <key>CFBundleIdentifier</key>
+    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+
+    <key>CFBundleName</key>
+    <string>$(PRODUCT_NAME)</string>
+
+    <key>CFBundleExecutable</key>
+    <string>$(EXECUTABLE_NAME)</string>
+
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+
+    <key>CFBundleShortVersionString</key>
+    <string>$(MARKETING_VERSION)</string>
+
+    <key>CFBundleVersion</key>
+    <string>$(CURRENT_PROJECT_VERSION)</string>
+
+    <!-- ── Bluetooth permission prompt (required on iOS and macOS) ────────── -->
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>This app scans for and inspects Bluetooth LE peripherals.</string>
+
+    <!-- ── iOS launch screen ──────────────────────────────────────────────── -->
+    <!-- An empty dict is enough to opt into the native screen size. Without
+         it the iPhone build runs letterboxed. Ignored on macOS. -->
+    <key>UILaunchScreen</key>
+    <dict/>
+
+    <!-- ── iOS capture retrieval ──────────────────────────────────────────── -->
+    <!-- Saved .tsv captures land in the app's private Documents container.
+         Without these the files are unreachable on iOS: printing the sandbox
+         path does not help, since nothing can browse to it. Together they
+         expose Documents in the Files app and over Finder/iTunes file
+         sharing, so a capture can be pulled off the device for diffing.
+         The Log tab's Share button covers the ad-hoc case. Ignored on macOS. -->
+    <key>UIFileSharingEnabled</key>
+    <true/>
+
+    <key>LSSupportsOpeningDocumentsInPlace</key>
+    <true/>
+
+    <!-- ── BLE probe configuration ────────────────────────────────────────── -->
+
+    <!-- Substring of your device's advertised name, e.g. "MyGlasses".
+         Leave empty to discover ALL nearby peripherals. -->
+    <key>BLEDeviceNameFilter</key>
+    <string></string>
+
+    <!-- Comma-separated service UUIDs, e.g. "180F, FE59".
+         Leave empty to scan for all services. -->
+    <key>BLETargetServiceUUIDs</key>
+    <string></string>
+
+    <key>BLEScanDurationSeconds</key>
+    <integer>30</integer>
+
+    <key>BLEAllowDuplicateDiscoveries</key>
+    <true/>
+
+    <key>BLEAutoSubscribeToNotifications</key>
+    <true/>
+
+</dict>
+</plist>
